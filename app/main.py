@@ -1,5 +1,10 @@
-﻿from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+﻿from fastapi import Depends, FastAPI, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db import get_db
+from app.models import Workout
 
 app = FastAPI(title="Workout Diary")
 
@@ -21,43 +26,45 @@ class WorkoutUpdate(BaseModel):
 
 
 class WorkoutOut(WorkoutCreate):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
 
 
-_workouts: dict[int, WorkoutOut] = {}
-_next_id = 1
-
-
 @app.post("/workouts", response_model=WorkoutOut, status_code=201)
-def create_workout(payload: WorkoutCreate) -> WorkoutOut:
-    global _next_id
-    item = WorkoutOut(id=_next_id, **payload.model_dump())
-    _workouts[_next_id] = item
-    _next_id += 1
+def create_workout(payload: WorkoutCreate, db: Session = Depends(get_db)) -> Workout:
+    item = Workout(**payload.model_dump())
+    db.add(item)
+    db.commit()
+    db.refresh(item)
     return item
 
 
 @app.get("/workouts", response_model=list[WorkoutOut])
-def list_workouts() -> list[WorkoutOut]:
-    return list(_workouts.values())
+def list_workouts(db: Session = Depends(get_db)) -> list[Workout]:
+    stmt = select(Workout).order_by(Workout.id)
+    return list(db.scalars(stmt).all())
 
 
 @app.get("/workouts/{workout_id}", response_model=WorkoutOut)
-def get_workout(workout_id: int) -> WorkoutOut:
-    item = _workouts.get(workout_id)
+def get_workout(workout_id: int, db: Session = Depends(get_db)) -> Workout:
+    item = db.get(Workout, workout_id)
     if item is None:
         raise HTTPException(status_code=404, detail="Workout not found")
     return item
 
 
 @app.put("/workouts/{workout_id}", response_model=WorkoutOut)
-def update_workout(workout_id: int, payload: WorkoutUpdate) -> WorkoutOut:
-    current = _workouts.get(workout_id)
-    if current is None:
+def update_workout(
+    workout_id: int,
+    payload: WorkoutUpdate,
+    db: Session = Depends(get_db),
+) -> Workout:
+    item = db.get(Workout, workout_id)
+    if item is None:
         raise HTTPException(status_code=404, detail="Workout not found")
-    updated_data = current.model_dump(exclude={"id"})
     for key, value in payload.model_dump(exclude_unset=True).items():
-        updated_data[key] = value
-    updated = WorkoutOut(id=workout_id, **updated_data)
-    _workouts[workout_id] = updated
-    return updated
+        setattr(item, key, value)
+    db.commit()
+    db.refresh(item)
+    return item
